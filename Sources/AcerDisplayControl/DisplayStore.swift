@@ -442,21 +442,12 @@ final class DisplayStore: ObservableObject {
                     // out of the online display list while changing inputs. The DDC
                     // bridge can continue through its cached transport.
                     let target = try resolveTarget(controller, knownDisplay: knownDisplay)
-                    let inputValue = try? controller.read(featureCode: 0x60, displayUUID: target.uuid)
-                    let input = inputValue.flatMap { VideoInput(rawValue: $0.current) }
-                    let hubRoute: HubRoute?
-                    if configuration.isEnabled,
-                       let hubValue = try? controller.read(
-                           featureCode: configuration.featureCode,
-                           displayUUID: target.uuid
-                       ) {
-                        hubRoute = configuration.route(for: hubValue.current)
-                    } else {
-                        hubRoute = nil
-                    }
-                    let brightness = try? controller.brightness(displayUUID: target.uuid)
-                    let confirmed = try? controller.read(featureCode: 0x60, displayUUID: target.uuid)
-                    let stable = input != nil && confirmed?.current == input?.rawValue
+                    let poll = controller.poll(displayUUID: target.uuid,
+                                               hubFeature: configuration.isEnabled ? configuration.featureCode : nil)
+                    let input = poll.input.flatMap { VideoInput(rawValue: $0.current) }
+                    let hubRoute = poll.hub.flatMap { configuration.route(for: $0.current) }
+                    let brightness = poll.brightness.flatMap { try? Brightness(snapshot: $0) }
+                    let stable = input != nil && poll.confirmedInput?.current == input?.rawValue
                     let peer = sync && stable
                         ? try controller.displays().first(where: { $0.uuid != target.uuid && !controller.isBuiltIn(displayID: $0.id) && controller.isDisplayActive(displayID: $0.id) })
                         : nil
@@ -472,14 +463,16 @@ final class DisplayStore: ObservableObject {
                 if state.1 == nil { lostBrightnessRead = true }
                 else if state.3 != nil { lostBrightnessRead = false }
                 let previousInput = currentInput
-                display = state.0
-                currentInput = state.1 ?? currentInput
-                currentHubRoute = state.2
-                brightnessAvailable = state.3 != nil && state.1 != nil
+                if display != state.0 { display = state.0 }
+                if let input = state.1, currentInput != input { currentInput = input }
+                if currentHubRoute != state.2 { currentHubRoute = state.2 }
+                let available = state.3 != nil && state.1 != nil
+                if brightnessAvailable != available { brightnessAvailable = available }
                 // A failed DDC read is not 0%: retain the last meaningful value.
                 if let measured = state.3 {
                     let desired = state.1.flatMap { targetLevel($0, state.0.uuid) } ?? measured
-                    brightnessPercent = measured == 0 && desired < 0 ? desired : measured
+                    let level = measured == 0 && desired < 0 ? desired : measured
+                    if brightnessPercent != level { brightnessPercent = level }
                 }
                 if let input = state.1 {
                     if previousInput != input || (reconnect && state.3 != nil) {
@@ -519,7 +512,7 @@ final class DisplayStore: ObservableObject {
                         if let peerValue = state.5, let measured = state.3 {
                             lastPeer = (peer.uuid, peerValue, measured)
                             if abs(peerValue - hardwareLevel) <= 0.5 {
-                                benqMode = "hardware"
+                                if benqMode != "hardware" { benqMode = "hardware" }
                                 syncSettled = macActive
                             } else if !isBusy && !isAdjustingBrightness && Date() >= retryPeerAfter {
                                 isBusy = true
@@ -527,17 +520,17 @@ final class DisplayStore: ObservableObject {
                                     _ = try await Task.detached {
                                         try controller.setBrightness(percent: hardwareLevel, displayUUID: peer.uuid)
                                     }.value
-                                    benqMode = "hardware"
+                                    if benqMode != "hardware" { benqMode = "hardware" }
                                 } catch {
-                                    benqMode = "software"
+                                    if benqMode != "software" { benqMode = "software" }
                                     retryPeerAfter = Date().addingTimeInterval(60)
                                 }
                                 isBusy = false
                             } else if Date() < retryPeerAfter {
-                                benqMode = "software"
+                                if benqMode != "software" { benqMode = "software" }
                             }
                         } else {
-                            benqMode = "software"
+                            if benqMode != "software" { benqMode = "software" }
                         }
                         if benqMode == "software" {
                             // Keep a visible hardware-minimum equivalent at logical 0%.
@@ -549,7 +542,7 @@ final class DisplayStore: ObservableObject {
                         }
                     } else {
                         lastPeer = nil
-                        benqMode = nil
+                        if benqMode != nil { benqMode = nil }
                         retryPeerAfter = .distantPast
                     }
                     var ids: Set<UInt32> = macActive ? [state.0.id] : []
@@ -559,7 +552,8 @@ final class DisplayStore: ObservableObject {
                     tint.apply(ids: [], level: 0)
                     syncSettled = false
                 }
-                isDisplayDisconnected = !controller.isDisplayActive(displayID: state.0.id)
+                let disconnected = !controller.isDisplayActive(displayID: state.0.id)
+                if isDisplayDisconnected != disconnected { isDisplayDisconnected = disconnected }
                 if let input = currentInput {
                     let shouldDisconnect = disconnectDisplayForPC && input != .usbC
                     if isDisplayDisconnected == shouldDisconnect {
@@ -577,7 +571,7 @@ final class DisplayStore: ObservableObject {
                 if refreshRevision == revision, !isBusy {
                     tint.apply(ids: [], level: 0)
                     lostBrightnessRead = true
-                    brightnessAvailable = false
+                    if brightnessAvailable { brightnessAvailable = false }
                 }
                 if reportErrors, refreshRevision == revision, !isBusy {
                     if knownDisplay == nil {

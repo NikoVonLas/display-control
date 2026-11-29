@@ -6,11 +6,26 @@ public protocol DisplayControlling: AnyObject {
     func displays() throws -> [ExternalDisplay]
     func targetDisplay() throws -> ExternalDisplay
     func read(featureCode: UInt8, displayUUID: String) throws -> VCPFeatureSnapshot
+    func poll(displayUUID: String, hubFeature: UInt8?) -> DisplayPoll
     func write(featureCode: UInt8, value: UInt16, displayUUID: String) throws
     func setDisplayEnabled(_ enabled: Bool, displayID: UInt32) throws
     func isBuiltIn(displayID: UInt32) -> Bool
     func isDisplayActive(displayID: UInt32) -> Bool
     func scan(displayUUID: String, progress: ((Int) -> Void)?) -> [VCPFeatureSnapshot]
+}
+
+public struct DisplayPoll {
+    public let input, hub, brightness, confirmedInput: VCPFeatureSnapshot?
+}
+
+public extension DisplayControlling {
+    func poll(displayUUID: String, hubFeature: UInt8?) -> DisplayPoll {
+        func value(_ code: UInt8) -> VCPFeatureSnapshot? {
+            try? read(featureCode: code, displayUUID: displayUUID)
+        }
+        return DisplayPoll(input: value(0x60), hub: hubFeature.flatMap(value),
+                           brightness: value(0x10), confirmedInput: value(0x60))
+    }
 }
 
 public final class HardwareDisplayController: DisplayControlling {
@@ -47,6 +62,24 @@ public final class HardwareDisplayController: DisplayControlling {
             throw hardwareError(result)
         }
 
+        return Self.snapshot(reply)
+    }
+
+    public func poll(displayUUID: String, hubFeature: UInt8?) -> DisplayPoll {
+        let codes: [UInt8] = [0x60] + (hubFeature.map { [$0] } ?? []) + [0x10, 0x60]
+        var requests = codes.map { ADCReadRequest(code: $0, status: 0, reply: ADCVCPReply()) }
+        requests.withUnsafeMutableBufferPointer { buffer in
+            ADCReadVCPBatch(displayUUID, buffer.baseAddress, buffer.count)
+        }
+        func value(_ index: Int) -> VCPFeatureSnapshot? {
+            let request = requests[index]
+            return request.status == ADC_SUCCESS ? Self.snapshot(request.reply) : nil
+        }
+        return DisplayPoll(input: value(0), hub: hubFeature == nil ? nil : value(1),
+                           brightness: value(codes.count - 2), confirmedInput: value(codes.count - 1))
+    }
+
+    private static func snapshot(_ reply: ADCVCPReply) -> VCPFeatureSnapshot {
         return VCPFeatureSnapshot(
             code: reply.featureCode,
             type: reply.typeCode,

@@ -2,6 +2,7 @@
 #define ACER_DISPLAY_CONTROL_DDC_BRIDGE_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include "NightShift.h"
 
@@ -45,6 +46,14 @@ typedef struct {
 } ADCVCPReply;
 
 int32_t ADCListDisplays(ADCDisplayInfo *displays, int32_t capacity);
+typedef struct {
+    uint8_t code;
+    int32_t status;
+    ADCVCPReply reply;
+} ADCReadRequest;
+
+// Resolve one display for the duration of an ordered series of reads.
+void ADCReadVCPBatch(const char *displayUUID, ADCReadRequest *requests, size_t count);
 int32_t ADCReadVCP(const char *displayUUID, uint8_t featureCode, ADCVCPReply *reply);
 int32_t ADCWriteVCP(const char *displayUUID, uint8_t featureCode, uint16_t value);
 int32_t ADCSetDisplayEnabled(uint32_t displayID, bool enabled);

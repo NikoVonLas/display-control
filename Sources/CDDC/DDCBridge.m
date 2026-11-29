@@ -530,23 +530,29 @@ int32_t ADCListDisplays(ADCDisplayInfo *displays, int32_t capacity) {
     return count;
 }
 
-int32_t ADCReadVCP(const char *displayUUID, uint8_t featureCode, ADCVCPReply *reply) {
-    if (reply == NULL || featureCode == 0) {
-        return ADC_ERROR_INVALID_ARGUMENT;
-    }
-
+void ADCReadVCPBatch(const char *displayUUID, ADCReadRequest *requests, size_t count) {
+    if (requests == NULL || count == 0) { return; }
     [ADCSharedLock() lock];
-
     ADCTransport transport = ADCResolveTransport(displayUUID);
-    if (transport.service == NULL) {
-        [ADCSharedLock() unlock];
-        return ADC_ERROR_TRANSPORT_NOT_FOUND;
+    for (size_t i = 0; i < count; ++i) {
+        if (requests[i].code == 0) {
+            requests[i].status = ADC_ERROR_INVALID_ARGUMENT;
+        } else if (transport.service == NULL) {
+            requests[i].status = ADC_ERROR_TRANSPORT_NOT_FOUND;
+        } else {
+            requests[i].status = ADCReadVCPWithTransport(transport, requests[i].code, &requests[i].reply);
+        }
     }
-
-    int32_t result = ADCReadVCPWithTransport(transport, featureCode, reply);
-    CFRelease(transport.service);
+    if (transport.service != NULL) { CFRelease(transport.service); }
     [ADCSharedLock() unlock];
-    return result;
+}
+
+int32_t ADCReadVCP(const char *displayUUID, uint8_t featureCode, ADCVCPReply *reply) {
+    if (reply == NULL || featureCode == 0) { return ADC_ERROR_INVALID_ARGUMENT; }
+    ADCReadRequest request = { .code = featureCode };
+    ADCReadVCPBatch(displayUUID, &request, 1);
+    *reply = request.reply;
+    return request.status;
 }
 
 int32_t ADCWriteVCP(const char *displayUUID, uint8_t featureCode, uint16_t value) {

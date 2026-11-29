@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 import AppKit
 import DisplayCore
@@ -324,6 +325,24 @@ final class DisplayStoreTests: XCTestCase {
         store.applyMacProfile()
         try await waitUntil { !store.isBusy }
         XCTAssertEqual(store.brightnessPercent, 45)
+    }
+
+    @MainActor func testUnchangedBackgroundPollDoesNotInvalidateViews() async throws {
+        let controller = MockDisplayController()
+        let store = makeStore(controller)
+        store.refresh(reportErrors: false)
+        try await waitUntil { store.brightnessAvailable && !store.isRefreshing }
+        var updates = 0
+        let observation = store.objectWillChange.sink { updates += 1 }
+        defer { observation.cancel() }
+        store.refresh(reportErrors: false)
+        try await waitUntil { !store.isRefreshing }
+        XCTAssertEqual(updates, 0)
+        controller.failBrightnessRead = true
+        store.refresh(reportErrors: false)
+        try await waitUntil { !store.isRefreshing }
+        XCTAssertFalse(store.brightnessAvailable)
+        XCTAssertGreaterThan(updates, 0)
     }
 
     @MainActor func testUnavailableBrightnessDoesNotBecomeZero() async throws {
